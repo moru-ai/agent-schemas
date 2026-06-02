@@ -164,8 +164,14 @@ def main():
     tools_path = out / f"tools_{cli_version}.json"
     system_path = out / f"system_{cli_version}.json"
 
+    # Drop mcp__<server>__<tool> entries — those come from the capture host's local
+    # MCP config (user-specific), not the stock Claude Code tool set. Persisting them
+    # would leak the capturing user's setup into this repo and isn't canonical.
+    builtin = [t for t in CaptureHandler.tools if not t["name"].startswith("mcp__")]
+    mcp = [t for t in CaptureHandler.tools if t["name"].startswith("mcp__")]
+
     with open(tools_path, "w") as f:
-        json.dump(sanitize(CaptureHandler.tools), f, indent=2)
+        json.dump(sanitize(builtin), f, indent=2)
         f.write("\n")
 
     with open(system_path, "w") as f:
@@ -173,11 +179,8 @@ def main():
         f.write("\n")
 
     # Summary
-    builtin = [t for t in CaptureHandler.tools if not t["name"].startswith("mcp__")]
-    mcp = [t for t in CaptureHandler.tools if t["name"].startswith("mcp__")]
-
     print(f"\nCLI version: {cli_version}")
-    print(f"Tools: {len(builtin)} built-in, {len(mcp)} MCP")
+    print(f"Tools: {len(builtin)} built-in written, {len(mcp)} MCP dropped (local config)")
     print(f"System blocks: {len(CaptureHandler.system)}")
     print(f"\nSaved:")
     print(f"  {tools_path}")
