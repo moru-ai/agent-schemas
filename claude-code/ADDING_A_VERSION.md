@@ -63,6 +63,12 @@ Pick the lowest CLI version where the fail rate goes non-zero. That's your bound
 
 **Decision point:** if you have no data for CLI versions between the last covered and the new break point, route those to the previous schema and note it in the README. v2.1.75-2.1.96 were unsampled and noted that way.
 
+> ⚠️ **Version-less metadata records are invisible to this gate check.** The scan above does `if not ver: continue`, and records like `mode`, `last-prompt`, `permission-mode`, `ai-title` carry **no `version` field** — they're appended to long-lived sessions. A brand-new version-less record type (e.g. `mode` in 2.1.160, 989 records) moves **zero** fail-rate here, so the gate check reads a clean 0% even when the schema has a hole. Don't trust Phase 1 alone for the boundary — Phase 3's scan (which does *not* skip version-less lines) is what surfaces these. To find the boundary for a version-less record, route each file that contains one through `detect_version()` and take the lowest result (see `mode` → 2.1.146 in the v2.1.160 cut).
+>
+> Two consequences worth internalising:
+> - **`detect_version()` routes by the *first* versioned line in a file**, then applies that schema to the whole file. A session that *started* at 2.1.146 but ran up to 2.1.16x writes new records while routing to the old schema by its first line. This forces the boundary down to the lowest first-version of any file carrying the new record (resume artifact). Tracked as a known issue (route-by-max-version would dissolve it).
+> - **A new record variant can expose a latent over-strict bug in the *previous* schema.** In the v2.1.160 cut, a `last-prompt` variant that omits `lastPrompt` appeared in files routing back to 2.1.128 — i.e. squarely inside the *previous* schema's range. The fix was to relax `lastPrompt` from `required` **in the previous schema (v2.1.144), not just the new one**. When a "new" finding's records route to the old schema, backport the relaxation; don't only patch the new version. (Pure relaxations — making a `required` field optional, adding a tolerated type — are always safe to backport; new *constraints* are not.)
+
 ---
 
 ## Phase 2 — Capture canonical tool schemas
@@ -197,8 +203,35 @@ def get_schema_for_version(version):
 ## Phase 6 — Iterate to 100%
 
 ```bash
-uv run --with jsonschema python claude-code/validate.py ~/.claude/projects/
+# NOTE: validate.py globs *.jsonl NON-recursively, so pointing it at the projects
+# root (which holds per-project SUBDIRS) scans 0 files and prints a misleading
+# "100%". Point it at a specific project dir, or loop over the file list:
+uv run --with jsonschema python claude-code/validate.py ~/.claude/projects/<a-project>/
+
+# Whole-corpus check — reuse detect_version()/get_schema_for_version() over the
+# Phase 1 file list so routing matches production exactly:
+uv run --with jsonschema python - <<'PY'
+import json, sys, collections
+sys.path.insert(0, 'claude-code')
+from validate import detect_version, get_schema_for_version
+from jsonschema import Draft202012Validator
+cache, total, valid, fails = {}, 0, 0, collections.Counter()
+for p in [l.strip() for l in open('/tmp/recent_sessions.txt')]:
+    try: data = [json.loads(l) for l in open(p) if l.strip()]
+    except: continue
+    sk, _ = detect_version(data)
+    if not sk: continue
+    v = cache.setdefault(sk, Draft202012Validator(get_schema_for_version(sk)))
+    for d in data:
+        total += 1
+        if list(v.iter_errors(d)): fails[(sk, d.get('type'))] += 1
+        else: valid += 1
+print('TOTAL', total, 'VALID', valid, 'FAIL', total - valid)
+for k, c in fails.most_common(20): print(' ', c, k)
+PY
 ```
+
+(`drift_scan.py` *does* use `rglob`, so it's fine pointed at the projects root — only `validate.py` is non-recursive.)
 
 Each failure type is a missing `$def`, missing field, or wrong constraint. Fix them in the build_schema.py script, regenerate, re-validate. Don't stop until 100%.
 
@@ -211,6 +244,9 @@ Each failure type is a missing `$def`, missing field, or wrong constraint. Fix t
 | `tool_reference` matches multiple `oneOf` branches | `ToolResultContentItem` uses `oneOf` and an open-object fallback collides with structured branches | Switch to `anyOf` |
 | Many lines fail with confusing `user::message.role` errors | Validator picks the deepest error from the wrong `oneOf` branch — real cause is elsewhere | Run the validator against a single branch (`$defs/UserMessage`) directly to surface the real error |
 | Synthetic assistant messages fail | `error: 'invalid_request'` is a string in some cases | Make `error` accept `string | object` |
+| Validator green but a known-new record type isn't covered | The record is **version-less** (`mode`, `last-prompt`, …) so the Phase 1 gate check skipped it | Use the Phase 3 / per-file-routing scan (don't skip `ver==''`); add the `$def` + root branch |
+| A "new-version" finding's records route to the *previous* schema | Version-less record (or an omitted-field variant) appears in files whose first line predates the boundary | Backport the relaxation to the previous schema too — see Phase 1's note on safe backports |
+| New top-level `type` validates against the open fallback instead of failing loudly | Root `oneOf` has a permissive branch, or `additionalProperties:true` hides it | Add an explicit branch with a `const` discriminator so the type is positively modelled |
 
 ---
 
@@ -224,18 +260,22 @@ import json
 captured = {t['name']: t['input_schema'] for t in json.load(open('claude-code/captured/tools_<NEW>.json'))}
 schema = json.load(open('claude-code/v<NEW>/session.schema.json'))
 defs = schema['$defs']
-NAME_TO_DEF = {'Bash': 'BashInput', 'Read': 'ReadInput', ...}  # extend as needed
+# Most tools map by `<Name>Input`; a handful don't and need explicit entries:
+SPECIAL = {'Agent': 'TaskInput', 'ListMcpResourcesTool': 'ListMcpResourcesInput',
+           'ReadMcpResourceTool': 'ReadMcpResourceInput', 'Workflow': 'WorkflowInput'}
 for name, cap in captured.items():
     if name.startswith('mcp__'): continue
-    d = defs.get(NAME_TO_DEF.get(name, ''))
-    if not d: continue
+    d = defs.get(SPECIAL.get(name, name + 'Input'))
+    if not d:
+        print(f'MISSING $def for {name}')   # new tool — add enum entry + $def from the capture
+        continue
     cap_props = set((cap.get('properties') or {}).keys())
     own_props = set((d.get('properties') or {}).keys())
     if cap_props != own_props:
         print(f'DRIFT {name}: +{cap_props - own_props}  -{own_props - cap_props}')
 ```
 
-Loop until `All tool input $defs in sync`. **This is the failure mode the repo has hit before — commit `914e439 fix(v2.1.72): align tool schemas` landed *after* v2.1.72 shipped because this step got skipped.**
+Loop until `All tool input $defs in sync`. A `MISSING $def` line means a genuinely new tool (e.g. `Workflow` in 2.1.160) — add it to `BuiltInToolName.enum`, build a `<Name>Input` `$def` straight from the captured `input_schema` (strip the `$schema` key), and wire it into `ToolInput.oneOf`. **This is the failure mode the repo has hit before — commit `914e439 fix(v2.1.72): align tool schemas` landed *after* v2.1.72 shipped because this step got skipped.**
 
 ---
 
@@ -255,7 +295,17 @@ python claude-code/mine_tools.py
 
 Both scripts print a `[BINARY-ONLY]` or `MISSING FROM SCHEMA` list — those go into the schema as `additionalProperties: true` subtypes / tool input `$defs`. Document each as binary-canonical even when no JSONL line in the corpus exercises it.
 
-**Gotcha:** `mine_tools.py` recovers ~30 of ~39 tools in 2.1.144 — the rest use a tool-registration shape without a `get inputSchema()` accessor and need pattern handling. Treat 100% coverage as aspirational.
+**Gotcha:** `mine_tools.py` recovers ~30-31 of ~39 tools — the rest use a tool-registration shape without a `get inputSchema()` accessor and need pattern handling. Treat 100% coverage as aspirational.
+
+**Gotcha (the big one):** the bundler **re-randomises minified identifiers every release**, and `mine_tools.py` matched several as literals. Between 2.1.144 and 2.1.160 the registration factory went `P9`→`k9`, the memo wrapper `EH`→`vH`, and the Zod namespace `y`→`h`. The first time this ran against 2.1.160 it recovered **0** schemas and *silently* wrote an empty `binary_tools_*.json` — easy to wave off as "Zod too tangled." It wasn't; the literals just stopped matching. The script now matches the factory/wrapper as patterns and normalises the namespace, so it survives renames. **If a future run recovers 0 (or far fewer than ~30), don't assume the tools changed — first check whether these three identifiers drifted again:**
+
+```bash
+S=$(mktemp); strings -n 5 ~/.local/share/claude/versions/<NEW> > $S
+grep -oE '[A-Za-z_0-9$]{1,4}\(\{[^{}]{0,60}name:[A-Za-z_0-9$]{1,5},' $S | grep -oE '^[A-Za-z_0-9$]{1,4}\(' | sort | uniq -c | sort -rn | head  # registration factory
+grep -oE '=[A-Za-z_0-9$]{1,4}\(\(\)=>[A-Za-z_0-9$]{1,3}\.(strictObject|object)\(' $S | sort | uniq -c | sort -rn | head  # wrapper + Zod namespace
+```
+
+A non-empty artifact with **0 schemas** is the tell. And always cross-check the recovered platform-conditional tools (PowerShell/RemoteTrigger/SendUserFile/ShareOnboardingGuide) against their existing `$defs` — equal property sets means the inherited shapes are *verified* for the new version, not just carried over on faith.
 
 ---
 

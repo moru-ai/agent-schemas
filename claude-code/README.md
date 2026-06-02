@@ -22,7 +22,8 @@ The `<project-path>` is the absolute path with `/` replaced by `-`:
 | `v2.1.59/session.schema.json` | Session schema for CLI 2.1.2–2.1.62 |
 | `v2.1.63/session.schema.json` | Session schema for CLI 2.1.63 |
 | `v2.1.72/session.schema.json` | Session schema for CLI 2.1.64–2.1.96 |
-| `v2.1.144/session.schema.json` | Session schema for CLI 2.1.97+ |
+| `v2.1.144/session.schema.json` | Session schema for CLI 2.1.97–2.1.145 |
+| `v2.1.160/session.schema.json` | Session schema for CLI 2.1.146+ |
 | `history.schema.json` | Schema for `~/.claude/history.jsonl` |
 | `validate.py` | Validation script (auto-detects version) |
 | `capture_tools.py` | Capture tool schemas + system prompt from API |
@@ -52,6 +53,7 @@ The `<project-path>` is the absolute path with `/` replaced by `-`:
 | `agent-setting` | 2.1.97+ | Active agent setting for the session |
 | `bridge-session` | 2.1.97+ | Linkage to a remote-control bridge session |
 | `worktree-state` | 2.1.97+ | Worktree session metadata (`--worktree`/EnterWorktree) |
+| `mode` | 2.1.146+ | Version-less session-mode record (`{type,mode,sessionId}`; observed value `normal`, distinct enum from `permission-mode`) |
 
 ## Version Differences
 
@@ -113,6 +115,8 @@ Requires: `pip install jsonschema`
 - v2.1.144: Tool schemas re-aligned against canonical capture (drift in `Agent`, `CronCreate`, `CronList`, `EnterWorktree`, `Grep`, `SendMessage` since v2.1.72). Validated 100% on 660 files / 102,488 lines spanning CLI 2.1.97–2.1.144. The v2.1.72→v2.1.144 boundary is set at 2.1.97 because that is the earliest CLI version with observed schema-breaking session lines in our corpus; CLI 2.1.75–2.1.96 were not sampled and are routed to v2.1.72, which they should continue to satisfy.
 - v2.1.144 (binary-mined pass): 13 additional attachment subtypes recovered from the CLI 2.1.144 binary via `mine_binary.py` — `agent_mention`, `hook_additional_context`, `hook_deferred_tool`, `hook_error_during_execution`, `hook_permission_decision`, `hook_stopped_continuation`, `hook_system_message`, `plan_file_reference`, `plan_mode` (distinct from `plan_mode_exit`), `plan_mode_reentry`, `relevant_memories`, `structured_output`, `task_status`. These do not appear in the 660-file observational corpus but are constructed via the `A9()` attachment wrapper in the bundled TypeScript source, so they are canonical even when unobserved.
 - v2.1.144 (tool-mining pass): 3 conditionally-enabled tools recovered via `mine_tools.py` — `PowerShell` (Windows-only / `CLAUDE_CODE_USE_POWERSHELL_TOOL=1`), `RemoteTrigger` (claude.ai bridge / `tengu_surreal_dali` flag), `SendUserFile` (remote-environment sessions). These never appear in a macOS no-remote default capture; their canonical Zod schemas were extracted from the binary's tool-registration call sites.
+- v2.1.160: Validated 100% on 432 files / 118,319 lines spanning CLI 2.1.97–2.1.160 (140 files routed to v2.1.160, 292 to v2.1.144). The v2.1.144→v2.1.160 boundary is set at 2.1.146 — the lowest CLI version a `mode`-bearing session routes to (a resumed session that started at 2.1.146 and ran through 2.1.154). Changes vs v2.1.144: new version-less `mode` record (`{type,mode,sessionId}`, 990 occurrences, value only `normal`; binary confirms `mode` is a distinct enum from `permissionMode`, so it is typed as a bare string); new attachment subtype `ultrathink_effort` (observed, CLI 2.1.148+); new `Workflow` tool (`WorkflowInput`, from canonical capture); drift-declared fields `attributionMcpServer`/`attributionMcpTool` (assistant), `interruptedMessageId` (user), `pendingBackgroundAgentCount` (system[turn_duration]), `names` (skill_listing attachment). **Backported bugfix to v2.1.144:** `last-prompt.lastPrompt` is no longer `required` — a real variant carries only `type`/`leafUuid`/`sessionId` in files routing back to 2.1.128.
+- v2.1.160 (binary-mined pass): 2 additional attachment subtypes recovered from the CLI 2.1.160 binary via `mine_binary.py` — `ultra_effort_enter` (`{type, reminderType}`) and `ultra_effort_exit` (`{type}`). Canonical from the bundled source but not present in the observational corpus. `mine_tools.py` recovers 31 of 39 tool input schemas, including the 4 platform-conditional tools missing from the macOS capture — `PowerShell`, `RemoteTrigger`, `SendUserFile`, `ShareOnboardingGuide` — all four matching their v2.1.144-inherited schema `$defs` (so the conditional-tool shapes are verified for 2.1.160, not merely carried over). This required generalising `mine_tools.py`: the bundler re-randomises the registration factory (`P9`→`k9`), the memo wrapper (`EH`→`vH`), and the Zod namespace (`y`→`h`) every release, so those are now matched as patterns and the namespace is normalised, rather than hardcoded.
 
 ### v2.1.72 (covers 2.1.64+)
 
@@ -233,7 +237,7 @@ The first drift run against my corpus (103k lines across CLI 2.1.97-2.1.144) sur
 4. Extracting the `get inputSchema(){return <fn>()}` accessor and walking it through delegate / ternary patterns to the underlying `y.strictObject({...})` Zod schema.
 5. Translating the Zod chain to JSON Schema (primitive types, enums, arrays, min/max, defaults, regex patterns, optional-ness).
 
-The script is fail-soft: when a Zod expression is too tangled, it skips that tool rather than emitting an incorrect schema. In CLI 2.1.144 it recovers 30 of 39 mapped tools (failures are mostly tools with no `get inputSchema()` accessor — they use a different registration shape).
+The script is fail-soft: when a Zod expression is too tangled, it skips that tool rather than emitting an incorrect schema. It recovers 30 of 39 mapped tools in CLI 2.1.144 and 31 of 39 in CLI 2.1.160 (failures are mostly tools with no `get inputSchema()` accessor — they use a different registration shape). The registration factory, memo wrapper, and Zod namespace are all minified identifiers the bundler re-randomises each release (`P9`→`k9`, `EH`→`vH`, `y`→`h` between 2.1.144 and 2.1.160); the script matches them as patterns and normalises the namespace, so it survives renames without per-version edits.
 
 Run:
 

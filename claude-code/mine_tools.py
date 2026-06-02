@@ -81,11 +81,15 @@ def find_name_vars(blob: str) -> dict[str, str]:
 
 
 def find_tool_registration(blob: str, var: str) -> str | None:
-    """Locate `P9({name:<var>, ... })` or `P9({...name:<var>...})` and return
-    the chunk of source that contains the tool's metadata (description,
-    inputSchema accessor, etc.).
+    """Locate `<factory>({name:<var>, ... })` and return the chunk of source that
+    contains the tool's metadata (description, inputSchema accessor, etc.).
+
+    The registration factory is minified and re-randomised every release
+    (P9 -> k9 in 2.1.160), so match any short `<factory>({...name:<var>` head.
+    A wrong factory match simply yields no inputSchema accessor downstream and is
+    skipped, so over-matching is safe.
     """
-    for m in re.finditer(rf'P9\(\{{[^{{}}]{{0,500}}name:{re.escape(var)}\b', blob):
+    for m in re.finditer(rf'[A-Za-z_0-9$]{{1,4}}\(\{{[^{{}}]{{0,500}}name:{re.escape(var)}\b', blob):
         # Grab ~5KB of context after the match — enough to cover description +
         # inputSchema accessor + isEnabled + a few more methods.
         return blob[m.start():m.start() + 5000]
@@ -98,26 +102,44 @@ def find_input_schema_fn(reg_chunk: str) -> str | None:
     return m.group(1) if m else None
 
 
-def find_zod_schema_body(blob: str, schema_fn: str) -> tuple[str, str] | None:
-    """Locate `<schema_fn>=EH(()=>y.strictObject({...}))` or `=EH(()=>y.object({...}))`
-    in the binary and return ("strict"|"loose", body).
-    """
-    # Direct y.strictObject / y.object
-    m = re.search(rf'{re.escape(schema_fn)}=EH\(\(\)=>y\.(strictObject|object)\(\{{', blob)
-    if m:
-        is_strict = m.group(1) == "strictObject"
-        return _walk_object_body(blob, m.end(), strict=is_strict)
+# Minified identifiers for the EH(()=>...) memo wrapper and the `y` Zod namespace
+# are re-randomised by the bundler every release (EH->vH, y->h in 2.1.160). Match
+# them as patterns and normalise the detected namespace back to canonical `y` so the
+# downstream parser keeps working without per-version edits.
+_WRAP = r'[A-Za-z_0-9$]{1,4}'   # memo wrapper, e.g. EH / vH
+_NS = r'[A-Za-z_0-9$]{1,3}'     # Zod namespace, e.g. y / h
 
-    # Delegate: schema_fn=EH(()=><delegate>())
-    m = re.search(rf'{re.escape(schema_fn)}=EH\(\(\)=>([A-Za-z_0-9$]+)\(\)', blob)
+
+def _normalize_ns(body: str, ns: str) -> str:
+    """Rewrite the detected Zod namespace (e.g. `h.`) to canonical `y.` so the
+    hardcoded-`y` parser layer works regardless of the per-build alias."""
+    if ns == "y":
+        return body
+    return re.sub(r'(?<![A-Za-z0-9_$])' + re.escape(ns) + r'\.', 'y.', body)
+
+
+def find_zod_schema_body(blob: str, schema_fn: str) -> tuple[str, str] | None:
+    """Locate `<schema_fn>=<WRAP>(()=><NS>.strictObject({...}))` (or `.object`)
+    in the binary and return ("strict"|"loose", body) with the namespace normalised.
+    """
+    # Direct <ns>.strictObject / <ns>.object
+    m = re.search(rf'{re.escape(schema_fn)}={_WRAP}\(\(\)=>({_NS})\.(strictObject|object)\(\{{', blob)
+    if m:
+        ns = m.group(1)
+        is_strict = m.group(2) == "strictObject"
+        kind, body = _walk_object_body(blob, m.end(), strict=is_strict)
+        return kind, _normalize_ns(body, ns)
+
+    # Delegate: schema_fn=<WRAP>(()=><delegate>())
+    m = re.search(rf'{re.escape(schema_fn)}={_WRAP}\(\(\)=>([A-Za-z_0-9$]+)\(\)', blob)
     if m:
         return find_zod_schema_body(blob, m.group(1))
 
-    # Ternary delegate: schema_fn=EH(()=><cond>?<a>().omit({...}):<b>())
+    # Ternary delegate: schema_fn=<WRAP>(()=><cond>?<a>().omit({...}):<b>())
     # In practice the two branches reference the same base schema with one omitting fields;
     # prefer the fuller branch (the one without .omit), then strip the omitted keys.
     m = re.search(
-        rf'{re.escape(schema_fn)}=EH\(\(\)=>[A-Za-z_0-9$]+\?([A-Za-z_0-9$]+)\(\)\.omit\(\{{([^}}]+)\}}\):([A-Za-z_0-9$]+)\(\)',
+        rf'{re.escape(schema_fn)}={_WRAP}\(\(\)=>[A-Za-z_0-9$]+\?([A-Za-z_0-9$]+)\(\)\.omit\(\{{([^}}]+)\}}\):([A-Za-z_0-9$]+)\(\)',
         blob,
     )
     if m:
