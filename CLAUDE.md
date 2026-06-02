@@ -47,7 +47,7 @@ python claude-code/drift_scan.py ~/.claude/projects/ --top 5     # limit per buc
 - `v2.1.144/` → CLI 2.1.97–2.1.145 (AttachmentMessage with 38 subtypes — 25 observation-derived + 13 binary-mined from `~/.local/share/claude/versions/2.1.144`, permission-mode/ai-title/agent-setting/bridge-session/worktree-state top-level types, advisor server_tool_use & advisor_tool_result content blocks, Monitor/PushNotification/ScheduleWakeup/ShareOnboardingGuide/WaitForMcpServers tools, `auto` permission mode, away_summary/scheduled_task_fire/informational system subtypes). Also patched here: `last-prompt.lastPrompt` made optional — a real variant carries only type/leafUuid/sessionId in files routing back to 2.1.128.
 - `v2.1.160/` → CLI 2.1.146+ (version-less `mode` metadata record `{type,mode,sessionId}` — value `normal`, distinct enum from `permissionMode`; `ultrathink_effort` attachment + binary-mined `ultra_effort_enter`/`ultra_effort_exit`; `Workflow` tool/WorkflowInput; drift-declared `attributionMcpServer`/`attributionMcpTool`/`interruptedMessageId`/`pendingBackgroundAgentCount`/skill_listing `names`). Boundary 2.1.146 = lowest CLI version a `mode`-bearing (resumed) session routes to.
 
-Version auto-detection in `validate.py` uses the `version` field in session lines, falls back to presence of `progress` messages.
+Version auto-detection in `validate.py` routes each file by the **maximum** `version` field across its lines (resumed sessions span CLI upgrades, so the first line can be stale; newer schemas are forward-compatible supersets — see issue #9). Falls back to presence of `progress` messages when no line carries a version.
 
 ## Architecture
 
