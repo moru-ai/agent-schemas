@@ -20,7 +20,7 @@ This repo fills that gap with reverse-engineered JSON Schemas of the full JSONL 
 
 | Agent                         | Versions        | Status   |
 | ----------------------------- | --------------- | -------- |
-| [Claude Code](./claude-code/) | v2.0.76, v2.1.1, v2.1.59, v2.1.63, v2.1.72, v2.1.144 | Complete |
+| [Claude Code](./claude-code/) | v2.0.76, v2.1.1, v2.1.59, v2.1.63, v2.1.72, v2.1.144, v2.1.160 | Complete |
 
 ## Quick Start
 
@@ -120,6 +120,7 @@ The schemas are **reverse-engineered** from actual session data, not official do
 | Claude Code | v2.1.59  | 248+  | 51,025   | 100%      |
 | Claude Code | v2.1.72  | 54    | 19,657   | 100%      |
 | Claude Code | v2.1.144 | 660   | 101,652  | 100%      |
+| Claude Code | v2.1.160 | 432   | 118,319  | 100%      |
 
 ### Limitations
 
@@ -147,8 +148,10 @@ agent-schemas/
     │   └── session.schema.json   # CLI 2.1.63
     ├── v2.1.72/
     │   └── session.schema.json   # CLI 2.1.64–2.1.96
-    └── v2.1.144/
-        └── session.schema.json   # CLI 2.1.97+ (current)
+    ├── v2.1.144/
+    │   └── session.schema.json   # CLI 2.1.97–2.1.145
+    └── v2.1.160/
+        └── session.schema.json   # CLI 2.1.146+ (current)
 ```
 
 ## Contributing

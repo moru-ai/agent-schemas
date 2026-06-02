@@ -2990,7 +2990,7 @@
         },
         "lastPrompt": {
           "type": "string",
-          "description": "Last user prompt text"
+          "description": "Last user prompt text. Optional — a real variant carries only type/leafUuid/sessionId (observed across CLI 2.1.128+)."
         },
         "sessionId": {
           "$ref": "#/$defs/UUID"
@@ -3002,7 +3002,6 @@
       },
       "required": [
         "type",
-        "lastPrompt",
         "sessionId"
       ],
       "additionalProperties": true

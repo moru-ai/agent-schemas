@@ -30,6 +30,7 @@ SCHEMA_V2_1_59 = SCRIPT_DIR / "v2.1.59" / "session.schema.json"
 SCHEMA_V2_1_63 = SCRIPT_DIR / "v2.1.63" / "session.schema.json"
 SCHEMA_V2_1_72 = SCRIPT_DIR / "v2.1.72" / "session.schema.json"
 SCHEMA_V2_1_144 = SCRIPT_DIR / "v2.1.144" / "session.schema.json"
+SCHEMA_V2_1_160 = SCRIPT_DIR / "v2.1.160" / "session.schema.json"
 SCHEMA_HISTORY = SCRIPT_DIR / "history.schema.json"
 
 
@@ -52,7 +53,8 @@ def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
     """Detect CLI version from session lines.
 
     Returns (schema_key, raw_version):
-    - ("2.1.144", raw) for CLI >= 2.1.97
+    - ("2.1.160", raw) for CLI >= 2.1.146
+    - ("2.1.144", raw) for CLI 2.1.97-2.1.145
     - ("2.1.72", raw) for CLI 2.1.64-2.1.96
     - ("2.1.63", raw) for CLI 2.1.63
     - ("2.1.59", raw) for CLI 2.1.2-2.1.62
@@ -69,6 +71,8 @@ def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
                 continue
             if (major, minor, patch) < MIN_SUPPORTED_VERSION:
                 return None, version
+            if (major, minor, patch) >= (2, 1, 146):
+                return "2.1.160", version
             if (major, minor, patch) >= (2, 1, 97):
                 return "2.1.144", version
             if (major, minor, patch) >= (2, 1, 64):
@@ -89,6 +93,8 @@ def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
 
 def get_schema_for_version(version: str) -> dict:
     """Get the appropriate schema for a version."""
+    if version == "2.1.160":
+        return load_schema(SCHEMA_V2_1_160)
     if version == "2.1.144":
         return load_schema(SCHEMA_V2_1_144)
     if version == "2.1.72":

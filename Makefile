@@ -1,4 +1,4 @@
-SCHEMA    := claude-code/v2.1.144/session.schema.json
+SCHEMA    := claude-code/v2.1.160/session.schema.json
 OUTDIR    := generated
 
 # datamodel-codegen chokes on $id URLs — strip it for local generation
