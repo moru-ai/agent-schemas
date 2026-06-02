@@ -49,42 +49,55 @@ def parse_semver(version: str) -> tuple[int, int, int]:
 MIN_SUPPORTED_VERSION = (2, 0, 76)
 
 
-def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
-    """Detect CLI version from session lines.
+def schema_key_for_semver(major: int, minor: int, patch: int) -> Optional[str]:
+    """Map a parsed CLI semver to its schema key, or None if unsupported."""
+    v = (major, minor, patch)
+    if v < MIN_SUPPORTED_VERSION:
+        return None
+    if v >= (2, 1, 146):
+        return "2.1.160"
+    if v >= (2, 1, 97):
+        return "2.1.144"
+    if v >= (2, 1, 64):
+        return "2.1.72"
+    if v >= (2, 1, 63):
+        return "2.1.63"
+    if v >= (2, 1, 2):
+        return "2.1.59"
+    if (major, minor) >= (2, 1):
+        return "2.1.1"
+    return "2.0.76"
 
-    Returns (schema_key, raw_version):
-    - ("2.1.160", raw) for CLI >= 2.1.146
-    - ("2.1.144", raw) for CLI 2.1.97-2.1.145
-    - ("2.1.72", raw) for CLI 2.1.64-2.1.96
-    - ("2.1.63", raw) for CLI 2.1.63
-    - ("2.1.59", raw) for CLI 2.1.2-2.1.62
-    - ("2.1.1", raw)  for CLI 2.1.0-2.1.1
-    - ("2.0.76", raw)  for CLI 2.0.76-2.0.x
-    - (None, raw)     for CLI < 2.0.76 (unsupported)
+
+def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
+    """Detect the schema version for a session file, routing by the MAXIMUM CLI
+    version observed across its lines (not the first one).
+
+    Sessions are resumed across CLI upgrades, so the first versioned line can be
+    stale while later lines — and the version-less metadata records (`mode`,
+    `last-prompt`, …) appended at resume time — belong to a newer schema. Routing
+    by the first line would send such a file to an older schema that doesn't model
+    its newest records. Each schema is a forward-compatible superset of its
+    predecessors, so validating older lines against the newest file's schema is
+    safe. See issue #9.
+
+    Returns (schema_key, raw_version) where raw_version is the max version string,
+    or (None, raw) when even the max version is below the minimum supported CLI.
     """
+    best: Optional[Tuple[Tuple[int, int, int], str]] = None
     for line in lines:
-        if "version" in line and line["version"]:
-            version = line["version"]
-            try:
-                major, minor, patch = parse_semver(version)
-            except (ValueError, IndexError):
-                continue
-            if (major, minor, patch) < MIN_SUPPORTED_VERSION:
-                return None, version
-            if (major, minor, patch) >= (2, 1, 146):
-                return "2.1.160", version
-            if (major, minor, patch) >= (2, 1, 97):
-                return "2.1.144", version
-            if (major, minor, patch) >= (2, 1, 64):
-                return "2.1.72", version
-            if (major, minor, patch) >= (2, 1, 63):
-                return "2.1.63", version
-            if (major, minor, patch) >= (2, 1, 2):
-                return "2.1.59", version
-            if (major, minor) >= (2, 1):
-                return "2.1.1", version
-            return "2.0.76", version
-    # If no version found, check for progress messages (v2.1.2+)
+        version = line.get("version")
+        if not version:
+            continue
+        try:
+            parsed = parse_semver(version)
+        except (ValueError, IndexError):
+            continue
+        if best is None or parsed > best[0]:
+            best = (parsed, version)
+    if best is not None:
+        return schema_key_for_semver(*best[0]), best[1]
+    # No version field anywhere — fall back to the progress-message heuristic (v2.1.2+).
     for line in lines:
         if line.get("type") == "progress":
             return "2.1.59", None
