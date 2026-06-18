@@ -8,34 +8,47 @@ JSON Schema definitions for AI coding agent session formats.
 
 To build apps on top of coding agents, you need to parse and load their session messages.
 
-The [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python) doesn't yet provide programmatic access to session history or type definitions for the JSONL format ([#109](https://github.com/anthropics/claude-agent-sdk-python/issues/109)). This repo fills that gap with reverse-engineered JSON schemas, enabling:
+The [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python) now exposes session listing and retrieval (`list_sessions()`, `get_session_messages()`, `SessionStore`, etc., added in v0.1.46–v0.1.64), but the on-disk JSONL message shape is **deliberately treated as opaque**: the public `SessionStoreEntry` TypedDict only types `type`, `uuid`, and `timestamp`, with all other fields documented as "pass-through blobs". Anything beyond "read a message and hand it back" — discriminating tool uses, validating content blocks, generating typed models in another language — still requires the on-disk schema, which is not published.
 
-- Type-safe parsing for building UIs and tools
-- Session data validation
-- Type generation for any language
+This repo fills that gap with reverse-engineered JSON Schemas of the full JSONL format, enabling:
+
+- Type-safe parsing for building UIs and tools (typed message variants, content blocks, tool inputs)
+- Session data validation (catch schema drift across CLI versions)
+- Type generation for any language (Pydantic, TypeScript, Go, Rust via `make`)
 
 ## Supported Agents
 
 | Agent                         | Versions        | Status   |
 | ----------------------------- | --------------- | -------- |
-| [Claude Code](./claude-code/) | v2.0.76, v2.1.1 | Complete |
+| [Claude Code](./claude-code/) | v2.0.76, v2.1.1, v2.1.59, v2.1.63, v2.1.72, v2.1.144, v2.1.160 | Complete |
 
 ## Quick Start
 
 ### Generate Types
 
 ```bash
-# TypeScript
-npx json-schema-to-typescript \
-  claude-code/v2.1.1/session.schema.json \
-  -o claude-code.d.ts
+# Python (Pydantic v2) — recommended
+make python        # → generated/claude_code_types.py
 
-# Python
+# TypeScript
+make typescript    # → generated/claude_code_types.d.ts
+
+# Go / Rust (via quicktype)
+make go            # → generated/claude_code_types.go
+make rust          # → generated/claude_code_types.rs
+
+# All default targets (Python + TypeScript)
+make
+```
+
+Or manually with [quicktype](https://github.com/glideapps/quicktype) for other languages:
+
+```bash
 npx quicktype \
-  --src claude-code/v2.1.1/session.schema.json \
+  --src claude-code/v2.1.59/session.schema.json \
   --src-lang schema \
-  --lang python \
-  -o claude_code_types.py
+  --lang <language> \
+  -o output_file
 ```
 
 ### Validate Session Files
@@ -62,7 +75,7 @@ import requests
 from jsonschema import Draft202012Validator
 
 # Fetch schema from GitHub
-schema_url = "https://raw.githubusercontent.com/moru-ai/agent-schemas/main/claude-code/v2.1.1/session.schema.json"
+schema_url = "https://raw.githubusercontent.com/moru-ai/agent-schemas/main/claude-code/v2.1.59/session.schema.json"
 schema = requests.get(schema_url).json()
 validator = Draft202012Validator(schema)
 
@@ -81,7 +94,7 @@ import Ajv from 'ajv';
 
 const ajv = new Ajv({ loadSchema: async uri => (await fetch(uri)).json() });
 const validate = await ajv.compileAsync({
-  $ref: 'https://raw.githubusercontent.com/moru-ai/agent-schemas/main/claude-code/v2.1.1/session.schema.json',
+  $ref: 'https://raw.githubusercontent.com/moru-ai/agent-schemas/main/claude-code/v2.1.59/session.schema.json',
 });
 
 const isValid = validate(messageData);
@@ -93,17 +106,21 @@ The schemas are **reverse-engineered** from actual session data, not official do
 
 ### Process
 
-1. **Data Collection**: Gathered ~50,000 messages across 480 session files from real Claude Code usage
-2. **Field Discovery**: Analyzed all unique fields, types, and patterns in the data
+1. **Data Collection**: Gathered session files from real Claude Code usage
+2. **Field Discovery**: Analyzed all unique fields, types, and patterns via parallel mining agents
 3. **Schema Writing**: Created JSON Schema Draft 2020-12 definitions covering all message types, tool inputs, and content blocks
-4. **Iterative Validation**: Ran validation against all session data, fixing schema issues until 100% pass rate
-5. **Version Differentiation**: Identified version-specific fields (e.g., `toolUseResult` in v2.1.1)
+4. **Iterative Validation**: Ran validation against all session data, fixing schema issues until 100% pass rate with zero undocumented fields
+5. **Version Differentiation**: Identified version-specific fields (e.g., `toolUseResult` in v2.1.1, `progress` messages in v2.1.2+)
 
 ### Validation Results
 
-| Agent       | Files | Messages | Pass Rate |
-| ----------- | ----- | -------- | --------- |
-| Claude Code | 480   | 52,057   | 100%      |
+| Agent       | Schema   | Files | Messages | Pass Rate |
+| ----------- | -------- | ----- | -------- | --------- |
+| Claude Code | v2.0.76  | 480   | 52,057   | 100%      |
+| Claude Code | v2.1.59  | 248+  | 51,025   | 100%      |
+| Claude Code | v2.1.72  | 54    | 19,657   | 100%      |
+| Claude Code | v2.1.144 | 660   | 101,652  | 100%      |
+| Claude Code | v2.1.160 | 432   | 118,319  | 100%      |
 
 ### Limitations
 
@@ -119,12 +136,22 @@ agent-schemas/
 ├── README.md                 # This file
 └── claude-code/
     ├── README.md             # Claude Code specific docs
-    ├── validate.py           # Validation script
+    ├── validate.py           # Validation script (auto-detects version)
     ├── history.schema.json   # ~/.claude/history.jsonl schema
     ├── v2.0.76/
-    │   └── session.schema.json
-    └── v2.1.1/
-        └── session.schema.json
+    │   └── session.schema.json   # CLI ≤ 2.0.x
+    ├── v2.1.1/
+    │   └── session.schema.json   # CLI 2.1.0–2.1.1
+    ├── v2.1.59/
+    │   └── session.schema.json   # CLI 2.1.2–2.1.62
+    ├── v2.1.63/
+    │   └── session.schema.json   # CLI 2.1.63
+    ├── v2.1.72/
+    │   └── session.schema.json   # CLI 2.1.64–2.1.96
+    ├── v2.1.144/
+    │   └── session.schema.json   # CLI 2.1.97–2.1.145
+    └── v2.1.160/
+        └── session.schema.json   # CLI 2.1.146+ (current)
 ```
 
 ## Contributing

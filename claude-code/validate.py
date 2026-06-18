@@ -26,6 +26,11 @@ except ImportError:
 SCRIPT_DIR = Path(__file__).parent
 SCHEMA_V2_0_76 = SCRIPT_DIR / "v2.0.76" / "session.schema.json"
 SCHEMA_V2_1_1 = SCRIPT_DIR / "v2.1.1" / "session.schema.json"
+SCHEMA_V2_1_59 = SCRIPT_DIR / "v2.1.59" / "session.schema.json"
+SCHEMA_V2_1_63 = SCRIPT_DIR / "v2.1.63" / "session.schema.json"
+SCHEMA_V2_1_72 = SCRIPT_DIR / "v2.1.72" / "session.schema.json"
+SCHEMA_V2_1_144 = SCRIPT_DIR / "v2.1.144" / "session.schema.json"
+SCHEMA_V2_1_160 = SCRIPT_DIR / "v2.1.160" / "session.schema.json"
 SCHEMA_HISTORY = SCRIPT_DIR / "history.schema.json"
 
 
@@ -35,19 +40,82 @@ def load_schema(path: Path) -> dict:
         return json.load(f)
 
 
-def detect_version(lines: list[dict]) -> str:
-    """Detect CLI version from session lines."""
+def parse_semver(version: str) -> tuple[int, int, int]:
+    """Parse a semver string into (major, minor, patch)."""
+    parts = version.split(".")
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
+MIN_SUPPORTED_VERSION = (2, 0, 76)
+
+
+def schema_key_for_semver(major: int, minor: int, patch: int) -> Optional[str]:
+    """Map a parsed CLI semver to its schema key, or None if unsupported."""
+    v = (major, minor, patch)
+    if v < MIN_SUPPORTED_VERSION:
+        return None
+    if v >= (2, 1, 146):
+        return "2.1.160"
+    if v >= (2, 1, 97):
+        return "2.1.144"
+    if v >= (2, 1, 64):
+        return "2.1.72"
+    if v >= (2, 1, 63):
+        return "2.1.63"
+    if v >= (2, 1, 2):
+        return "2.1.59"
+    if (major, minor) >= (2, 1):
+        return "2.1.1"
+    return "2.0.76"
+
+
+def detect_version(lines: list[dict]) -> Tuple[Optional[str], Optional[str]]:
+    """Detect the schema version for a session file, routing by the MAXIMUM CLI
+    version observed across its lines (not the first one).
+
+    Sessions are resumed across CLI upgrades, so the first versioned line can be
+    stale while later lines — and the version-less metadata records (`mode`,
+    `last-prompt`, …) appended at resume time — belong to a newer schema. Routing
+    by the first line would send such a file to an older schema that doesn't model
+    its newest records. Each schema is a forward-compatible superset of its
+    predecessors, so validating older lines against the newest file's schema is
+    safe. See issue #9.
+
+    Returns (schema_key, raw_version) where raw_version is the max version string,
+    or (None, raw) when even the max version is below the minimum supported CLI.
+    """
+    best: Optional[Tuple[Tuple[int, int, int], str]] = None
     for line in lines:
-        if "version" in line and line["version"]:
-            version = line["version"]
-            if version.startswith("2.1."):
-                return "2.1.1"
-            return "2.0.76"
-    return "2.0.76"  # Default
+        version = line.get("version")
+        if not version:
+            continue
+        try:
+            parsed = parse_semver(version)
+        except (ValueError, IndexError):
+            continue
+        if best is None or parsed > best[0]:
+            best = (parsed, version)
+    if best is not None:
+        return schema_key_for_semver(*best[0]), best[1]
+    # No version field anywhere — fall back to the progress-message heuristic (v2.1.2+).
+    for line in lines:
+        if line.get("type") == "progress":
+            return "2.1.59", None
+    return "2.0.76", None
 
 
 def get_schema_for_version(version: str) -> dict:
     """Get the appropriate schema for a version."""
+    if version == "2.1.160":
+        return load_schema(SCHEMA_V2_1_160)
+    if version == "2.1.144":
+        return load_schema(SCHEMA_V2_1_144)
+    if version == "2.1.72":
+        return load_schema(SCHEMA_V2_1_72)
+    if version == "2.1.63":
+        return load_schema(SCHEMA_V2_1_63)
+    if version == "2.1.59":
+        return load_schema(SCHEMA_V2_1_59)
     if version == "2.1.1":
         return load_schema(SCHEMA_V2_1_1)
     return load_schema(SCHEMA_V2_0_76)
@@ -68,11 +136,17 @@ def validate_line(line: dict, validator: Draft202012Validator, line_num: int, fi
     return errors
 
 
-def validate_file(file_path: Path) -> Tuple[int, int, list[dict]]:
-    """Validate a single JSONL file. Returns (total_lines, valid_lines, errors)."""
-    errors = []
-    total_lines = 0
-    valid_lines = 0
+def validate_file(file_path: Path) -> dict:
+    """Validate a single JSONL file. Returns a result dict."""
+    result = {
+        "total_lines": 0,
+        "valid_lines": 0,
+        "errors": [],
+        "skipped": False,
+        "skip_reason": None,
+        "raw_version": None,
+        "schema_version": None,
+    }
 
     # First pass: read all lines and detect version
     lines = []
@@ -85,7 +159,7 @@ def validate_file(file_path: Path) -> Tuple[int, int, list[dict]]:
                 data = json.loads(line)
                 lines.append((line_num, data))
             except json.JSONDecodeError as e:
-                errors.append({
+                result["errors"].append({
                     "file": str(file_path),
                     "line": line_num,
                     "path": "(parse)",
@@ -95,23 +169,33 @@ def validate_file(file_path: Path) -> Tuple[int, int, list[dict]]:
                 })
 
     if not lines:
-        return 0, 0, errors
+        return result
 
     # Detect version
-    version = detect_version([l[1] for l in lines])
-    schema = get_schema_for_version(version)
+    schema_version, raw_version = detect_version([l[1] for l in lines])
+    result["raw_version"] = raw_version
+    result["schema_version"] = schema_version
+
+    if schema_version is None:
+        min_ver = ".".join(str(v) for v in MIN_SUPPORTED_VERSION)
+        result["skipped"] = True
+        result["skip_reason"] = f"CLI version {raw_version} < minimum supported {min_ver}"
+        result["total_lines"] = len(lines)
+        return result
+
+    schema = get_schema_for_version(schema_version)
     validator = Draft202012Validator(schema)
 
     # Validate each line
     for line_num, data in lines:
-        total_lines += 1
+        result["total_lines"] += 1
         line_errors = validate_line(data, validator, line_num, str(file_path))
         if line_errors:
-            errors.extend(line_errors)
+            result["errors"].extend(line_errors)
         else:
-            valid_lines += 1
+            result["valid_lines"] += 1
 
-    return total_lines, valid_lines, errors
+    return result
 
 
 def validate_directory(dir_path: Path) -> dict:
@@ -122,7 +206,8 @@ def validate_directory(dir_path: Path) -> dict:
         "valid_lines": 0,
         "failed_files": 0,
         "errors": [],
-        "error_types": defaultdict(int)
+        "error_types": defaultdict(int),
+        "skipped_files": [],  # list of (filename, version, reason, num_lines)
     }
 
     jsonl_files = list(dir_path.glob("*.jsonl"))
@@ -133,15 +218,24 @@ def validate_directory(dir_path: Path) -> dict:
             continue
 
         try:
-            total, valid, errors = validate_file(file_path)
-            results["total_lines"] += total
-            results["valid_lines"] += valid
+            file_result = validate_file(file_path)
 
-            if errors:
+            if file_result["skipped"]:
+                results["skipped_files"].append((
+                    file_path.name,
+                    file_result["raw_version"],
+                    file_result["skip_reason"],
+                    file_result["total_lines"],
+                ))
+                continue
+
+            results["total_lines"] += file_result["total_lines"]
+            results["valid_lines"] += file_result["valid_lines"]
+
+            if file_result["errors"]:
                 results["failed_files"] += 1
-                results["errors"].extend(errors)
-                for e in errors:
-                    # Categorize error types
+                results["errors"].extend(file_result["errors"])
+                for e in file_result["errors"]:
                     if "parse error" in e["message"].lower():
                         results["error_types"]["JSON parse errors"] += 1
                     elif "required" in e["message"].lower():
@@ -172,11 +266,23 @@ def print_results(results: dict, verbose: bool = False):
     print("VALIDATION RESULTS")
     print("=" * 60)
 
-    print(f"\nFiles scanned:  {results['total_files']}")
-    print(f"Total lines:    {results['total_lines']}")
-    print(f"Valid lines:    {results['valid_lines']}")
-    print(f"Failed lines:   {results['total_lines'] - results['valid_lines']}")
-    print(f"Files w/errors: {results['failed_files']}")
+    skipped = results.get("skipped_files", [])
+    validated_files = results["total_files"] - len(skipped)
+
+    print(f"\nFiles scanned:   {results['total_files']}")
+    print(f"Files validated: {validated_files}")
+    print(f"Files skipped:   {len(skipped)}")
+    print(f"Total lines:     {results['total_lines']}")
+    print(f"Valid lines:     {results['valid_lines']}")
+    print(f"Failed lines:    {results['total_lines'] - results['valid_lines']}")
+    print(f"Files w/errors:  {results['failed_files']}")
+
+    if skipped:
+        min_ver = ".".join(str(v) for v in MIN_SUPPORTED_VERSION)
+        skipped_lines = sum(s[3] for s in skipped)
+        print(f"\nSkipped files (CLI < {min_ver}, no schema available):")
+        for name, version, reason, num_lines in skipped:
+            print(f"  {name}: v{version} ({num_lines} lines)")
 
     if results["error_types"]:
         print("\nError types:")
@@ -196,6 +302,12 @@ def print_results(results: dict, verbose: bool = False):
                 print(f"    Data: {error['snippet'][:100]}...")
 
     # Summary
+    if results['total_lines'] == 0 and skipped:
+        print(f"\n{'=' * 60}")
+        print("NO LINES VALIDATED (all files below minimum supported version)")
+        print("=" * 60)
+        return 0
+
     success_rate = (results['valid_lines'] / results['total_lines'] * 100) if results['total_lines'] > 0 else 100
     print(f"\n{'=' * 60}")
     print(f"SUCCESS RATE: {success_rate:.2f}%")
@@ -222,16 +334,23 @@ def main():
         sys.exit(1)
 
     if target.is_file():
-        total, valid, errors = validate_file(target)
+        file_result = validate_file(target)
+        skipped = []
+        if file_result["skipped"]:
+            skipped.append((
+                target.name, file_result["raw_version"],
+                file_result["skip_reason"], file_result["total_lines"],
+            ))
         results = {
             "total_files": 1,
-            "total_lines": total,
-            "valid_lines": valid,
-            "failed_files": 1 if errors else 0,
-            "errors": errors,
-            "error_types": defaultdict(int)
+            "total_lines": 0 if file_result["skipped"] else file_result["total_lines"],
+            "valid_lines": file_result["valid_lines"],
+            "failed_files": 1 if file_result["errors"] else 0,
+            "errors": file_result["errors"],
+            "error_types": defaultdict(int),
+            "skipped_files": skipped,
         }
-        for e in errors:
+        for e in file_result["errors"]:
             if "parse error" in e["message"].lower():
                 results["error_types"]["JSON parse errors"] += 1
             elif "required" in e["message"].lower():
